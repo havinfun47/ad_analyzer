@@ -383,7 +383,7 @@ async function loadShopify() {
   const grid = wrap.querySelector("#shopify-kpi-grid");
   const req  = ++_shopifyReq;
   const d    = currentDates;
-  grid.innerHTML = `<div class="skeleton skeleton-kpi"></div>`.repeat(4);
+  grid.innerHTML = `<div class="skeleton skeleton-kpi"></div>`.repeat(5);
   try {
     const res = await fetch(SHOPIFY_METRICS_URL, {
       method: "POST",
@@ -410,6 +410,7 @@ function renderShopifyKPIs(curr, prev, currency) {
   const shareOf = (n, m) => typed(m) ? formatPct(n / typed(m) * 100) : "—";
   const count = v => formatNum(v, 0);
   const pct = v => v == null ? "—" : formatPct(v * 100);
+  const newOrders = m => (m.subscriptionOrdersNew || 0) + (m.oneTimeOrdersNew || 0);
 
   const cards = [
     {
@@ -432,6 +433,18 @@ function renderShopifyKPIs(curr, prev, currency) {
       badge: changeBadge(curr.subscriptionOrdersNew, prev?.subscriptionOrdersNew),
       compare: prev ? `vs ${count(prev.subscriptionOrdersNew)}` : "",
       sub: `${count(curr.subscriptionOrdersReturning)} subscription orders from returning customers`
+    },
+    {
+      // New customers' orders that chose subscription: subscription ÷ (subscription + one-time)
+      label: "Subscription Take Rate",
+      value: pct(curr.subscriptionTakeRate),
+      badge: curr.subscriptionTakeRate != null && prev?.subscriptionTakeRate != null
+        ? changeBadge(curr.subscriptionTakeRate, prev.subscriptionTakeRate)
+        : `<span class="kpi-badge neutral">—</span>`,
+      compare: prev?.subscriptionTakeRate != null ? `vs ${pct(prev.subscriptionTakeRate)}` : "",
+      sub: curr.subscriptionTakeRate == null
+        ? "No new-customer orders in this period"
+        : `${count(curr.subscriptionOrdersNew)} of ${count(newOrders(curr))} new-customer orders chose subscription`
     },
     {
       label: "Repeat Customer %",

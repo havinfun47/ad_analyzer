@@ -669,6 +669,7 @@ input[type="date"]:focus { border-color: var(--accent); }
 
 /* ── Shopify KPI block (clients with shopify: true) ───────── */
 .shopify-kpis { margin-top: 20px; }
+@media (min-width: 1101px) { .shopify-kpis .kpi-grid { grid-template-columns: repeat(5, 1fr); } }
 
 .shopify-kpis-header {
   display: flex;

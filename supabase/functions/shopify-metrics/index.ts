@@ -98,6 +98,7 @@ async function periodMetrics(shop: string, token: string, since: string, until: 
     subscriptionOrders: 0, subscriptionSales: 0,
     oneTimeOrders: 0, oneTimeSales: 0,
     subscriptionOrdersNew: 0, subscriptionOrdersReturning: 0,
+    oneTimeOrdersNew: 0, oneTimeOrdersReturning: 0,
   };
   // Rows with no subscription_or_one_time carry refunds/adjustments, not orders: skip them.
   for (const r of split.rows) {
@@ -108,8 +109,14 @@ async function periodMetrics(shop: string, token: string, since: string, until: 
       if (r.new_or_returning_customer === "Returning") m.subscriptionOrdersReturning += orders;
     } else if (r.subscription_or_one_time === "one_time") {
       m.oneTimeOrders += orders; m.oneTimeSales += sales;
+      if (r.new_or_returning_customer === "New") m.oneTimeOrdersNew += orders;
+      if (r.new_or_returning_customer === "Returning") m.oneTimeOrdersReturning += orders;
     }
   }
+  // Subscription take rate: share of new customers' orders that chose subscription.
+  // Both sides come from the same query so they're counted the same way.
+  const newOrders = m.subscriptionOrdersNew + m.oneTimeOrdersNew;
+  const subscriptionTakeRate = newOrders > 0 ? m.subscriptionOrdersNew / newOrders : null;
 
   const t = totals.rows[0] ?? {};
   const rate = t.returning_customer_rate;
@@ -117,6 +124,7 @@ async function periodMetrics(shop: string, token: string, since: string, until: 
     currency: split.currency,
     metrics: {
       ...m,
+      subscriptionTakeRate,
       orders: num(t.orders),
       customers: num(t.customers),
       newCustomers: num(t.new_customers),
