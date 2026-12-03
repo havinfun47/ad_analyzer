@@ -9,14 +9,14 @@
 //   { action: "meta",  key, path, params }            -> Meta Graph API response
 //       Read-only proxy. The key decides the ONE ad account the visitor may see;
 //       the Meta token (a system user token, secret META_SYSTEM_TOKEN) never leaves
-//       this function. Only the endpoints and fields the report uses are allowed,
-//       and objects fetched by id (ads, videos, posts) must belong to that account.
+//       this function. Only what the report uses is allowed: the account's
+//       currency, its insights, and previews of ads that belong to it.
 //       Paging links are replaced by cursors: the page asks again with `after`.
 //
 //   { action: "notes", key }                          -> { notes: { note_key: content } }
 //   { action: "notes", client, metaToken }            -> same, for the agency
 //   { action: "save_note", client, metaToken, note_key, content }
-//       Notes are the agency's written Summary / Next Steps and Analysis targets.
+//       Notes are the agency's written Summary and Next Steps blocks.
 //       Writing (and the agency read) needs a Meta token that can see EVERY client's
 //       ad account in client_links: only the agency can. Tokens travel in the body,
 //       never the URL, so they stay out of request logs.
@@ -104,41 +104,18 @@ async function requireAgency(token: unknown, clientKey: unknown): Promise<string
 /* ── Meta proxy: what's allowed ───────────────────────────── */
 
 const IDENT = /^[a-z_][a-z0-9_]*$/;
-const NUM_ID = /^[0-9]{1,30}$/;
-const STORY_ID = /^[0-9]{1,30}_[0-9]{1,30}$/;
 const DENY_FIELDS = new Set([
   "business", "owner", "users", "assigned_users", "agencies", "funding_source", "funding_source_details",
   "access_token", "tos_accepted", "user_tasks", "partner", "end_advertiser", "media_agency",
 ]);
 
-// Split "a,b,creative{x,y}" at top-level commas.
-function splitFields(s: string): string[] {
-  const out: string[] = [];
-  let depth = 0, cur = "";
-  for (const ch of s) {
-    if (ch === "{") depth++;
-    if (ch === "}") depth--;
-    if (depth < 0) throw new HttpError(400, "Bad fields");
-    if (ch === "," && depth === 0) { out.push(cur); cur = ""; } else cur += ch;
-  }
-  if (depth !== 0) throw new HttpError(400, "Bad fields");
-  out.push(cur);
-  return out.map((f) => f.trim()).filter(Boolean);
-}
-
-function plainField(f: string) {
-  if (!IDENT.test(f) || DENY_FIELDS.has(f)) throw new HttpError(400, `Field not allowed: ${f}`);
-}
-
-// Plain identifiers; `creative{...}` (one level) only where nested is true.
-function checkFields(value: unknown, opts: { only?: Set<string>; nested?: boolean } = {}) {
+// Comma-separated plain field names, no nested expansions.
+function checkFields(value: unknown, only?: Set<string>) {
   if (value === undefined) return;
   if (typeof value !== "string" || value.length > 4000) throw new HttpError(400, "Bad fields");
-  for (const f of splitFields(value)) {
-    const m = f.match(/^creative\{(.*)\}$/);
-    if (m && opts.nested) { splitFields(m[1]).forEach(plainField); continue; }
-    plainField(f);
-    if (opts.only && !opts.only.has(f)) throw new HttpError(400, `Field not allowed: ${f}`);
+  for (const f of value.split(",").map((x) => x.trim()).filter(Boolean)) {
+    if (!IDENT.test(f) || DENY_FIELDS.has(f)) throw new HttpError(400, `Field not allowed: ${f}`);
+    if (only && !only.has(f)) throw new HttpError(400, `Field not allowed: ${f}`);
   }
 }
 
@@ -150,39 +127,6 @@ const INSIGHTS_PARAMS = new Set([
 
 function onlyParams(params: Record<string, string>, allowed: Set<string>) {
   for (const k of Object.keys(params)) if (!allowed.has(k)) throw new HttpError(400, `Parameter not allowed: ${k}`);
-}
-
-// Videos and page posts used by an account's ads, cached per account for 10 minutes.
-const assetCache = new Map<string, { at: number; ids: Set<string> }>();
-
-async function accountAssetIds(adAccountId: string, fresh = false): Promise<Set<string>> {
-  const hit = assetCache.get(adAccountId);
-  if (hit && !fresh && Date.now() - hit.at < 10 * 60_000) return hit.ids;
-  const ids = new Set<string>();
-  let after: string | undefined;
-  for (let page = 0; page < 40; page++) {
-    const q: Record<string, string> = { fields: "creative{video_id,effective_object_story_id}", limit: "500" };
-    if (after) q.after = after;
-    const body = await metaGet(`${adAccountId}/ads`, q);
-    for (const ad of body.data ?? []) {
-      if (ad.creative?.video_id) ids.add(String(ad.creative.video_id));
-      if (ad.creative?.effective_object_story_id) ids.add(String(ad.creative.effective_object_story_id));
-    }
-    after = body.paging?.next ? body.paging?.cursors?.after : undefined;
-    if (!after) break;
-  }
-  assetCache.set(adAccountId, { at: Date.now(), ids });
-  return ids;
-}
-
-async function requireAssets(adAccountId: string, ids: string[]) {
-  if (!ids.length || ids.length > 50) throw new HttpError(400, "Bad ids");
-  for (const id of ids) if (!NUM_ID.test(id) && !STORY_ID.test(id)) throw new HttpError(400, "Bad id");
-  let known = await accountAssetIds(adAccountId);
-  if (ids.every((id) => known.has(id))) return;
-  const age = Date.now() - (assetCache.get(adAccountId)?.at ?? 0);
-  if (age > 60_000) known = await accountAssetIds(adAccountId, true);
-  if (!ids.every((id) => known.has(id))) throw new HttpError(403, "That item isn't part of this ad account");
 }
 
 async function requireAdInAccount(adAccountId: string, adId: string) {
@@ -238,26 +182,10 @@ async function proxyMeta(link: Link, path: unknown, rawParams: unknown) {
 
   if (path === act) {
     onlyParams(params, new Set(["fields"]));
-    checkFields(params.fields, { only: new Set(["id", "name", "currency", "timezone_name", "account_status"]) });
+    checkFields(params.fields, new Set(["id", "name", "currency", "timezone_name", "account_status"]));
   } else if (path === `${act}/insights`) {
     onlyParams(params, INSIGHTS_PARAMS);
     checkFields(params.fields);
-  } else if (path === `${act}/ads`) {
-    onlyParams(params, new Set(["fields", "limit", "after", "effective_status", "filtering"]));
-    checkFields(params.fields, { nested: true });
-  } else if (path === `${act}/adimages`) {
-    onlyParams(params, new Set(["fields", "hashes", "limit", "after"]));
-    checkFields(params.fields, { only: new Set(["hash", "url", "url_128", "permalink_url", "name", "width", "height"]) });
-  } else if (path === "") {
-    // ?ids=a,b — thumbnails for videos and page posts used by the account's ads
-    onlyParams(params, new Set(["ids", "fields"]));
-    checkFields(params.fields, { only: new Set(["picture", "full_picture"]) });
-    await requireAssets(act, (params.ids ?? "").split(",").filter(Boolean));
-  } else if (NUM_ID.test(path)) {
-    // a video's source, for the creative download
-    onlyParams(params, new Set(["fields"]));
-    checkFields(params.fields, { only: new Set(["source", "picture"]) });
-    await requireAssets(act, [path]);
   } else if (/^[0-9]{1,30}\/previews$/.test(path)) {
     onlyParams(params, new Set(["ad_format"]));
     if (!/^[A-Z_]{1,40}$/.test(params.ad_format ?? "")) throw new HttpError(400, "Bad ad_format");

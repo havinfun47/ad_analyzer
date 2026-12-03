@@ -1332,5 +1332,3 @@ input[type="date"]:focus { border-color: var(--accent); }
 .share-mode #btn-reenter,
 .share-mode .editorial-toolbar { display: none !important; }
 .share-mode .editorial-content:empty::before { content: "No notes for this period yet."; }
-.share-mode #analysis-target-roas,
-.share-mode #analysis-target-cac { pointer-events: none; }
