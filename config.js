@@ -33,4 +33,5 @@ const CLIENTS = {
 const META_API_VERSION = "v25.0";
 const META_API_BASE    = `https://graph.facebook.com/${META_API_VERSION}`;
 const TOKEN_KEY        = "meta_access_token";
+const CLIENT_REPORT_URL   = "https://erbdmcgjevejbrpvxgge.supabase.co/functions/v1/client-report";
 const SHOPIFY_METRICS_URL = "https://erbdmcgjevejbrpvxgge.supabase.co/functions/v1/shopify-metrics";

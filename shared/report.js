@@ -109,12 +109,37 @@ function formatRoas(val) {
   return Number(val).toFixed(2) + "x";
 }
 
+/* ── Private client links ──────────────────────────────────── */
+// A client's link ends in "#k=<key>". The client-report function looks the key up
+// and only ever queries that client's ad account, with a Meta token that stays on
+// the server. In this "share mode" the page holds no token and is read-only.
+const SHARE_KEY = (() => {
+  const m = location.hash.match(/[#&]k=([A-Za-z0-9_-]{20,64})/);
+  return m ? m[1] : null;
+})();
+
+async function clientReportCall(body) {
+  const res  = await fetch(CLIENT_REPORT_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
 /* ── API Helpers ───────────────────────────────────────────── */
 function getToken() {
   return localStorage.getItem(TOKEN_KEY) || "";
 }
 
 async function apiGet(path, params = {}) {
+  if (SHARE_KEY) {
+    const p = {};
+    for (const [k, v] of Object.entries(params)) p[k] = typeof v === "object" ? JSON.stringify(v) : v;
+    return clientReportCall({ action: "meta", key: SHARE_KEY, path, params: p });
+  }
   const token = getToken();
   const url   = new URL(`${META_API_BASE}/${path}`);
   url.searchParams.set("access_token", token);
@@ -131,6 +156,21 @@ async function apiGet(path, params = {}) {
   return data;
 }
 
+// The page after `prev` of a Meta list, or null. With a token we follow Meta's
+// `next` link; on a client link we ask the proxy again with the cursor, because
+// the proxy never hands out Meta's links (they carry its token).
+async function apiNextPage(prev, path, params) {
+  if (!prev?.paging?.next) return null;
+  if (SHARE_KEY) {
+    const after = prev.paging.cursors?.after;
+    return after ? apiGet(path, { ...params, after }) : null;
+  }
+  const res  = await fetch(prev.paging.next);
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message);
+  return data;
+}
+
 async function fetchInsights(adAccountId, level, timeRange, extraFields = []) {
   const baseFields = [
     "spend", "impressions", "cpm", "frequency",
@@ -141,8 +181,8 @@ async function fetchInsights(adAccountId, level, timeRange, extraFields = []) {
   const fields = [...new Set([...baseFields, ...extraFields])].join(",");
 
   let all = [];
-  let nextUrl = null;
 
+  const path   = `${adAccountId}/insights`;
   const params = {
     fields,
     time_range: JSON.stringify({ since: timeRange.since, until: timeRange.until }),
@@ -150,19 +190,11 @@ async function fetchInsights(adAccountId, level, timeRange, extraFields = []) {
     limit: 100
   };
 
-  do {
-    let data;
-    if (nextUrl) {
-      const res = await fetch(nextUrl);
-      data = await res.json();
-      if (data.error) throw new Error(data.error.message);
-    } else {
-      data = await apiGet(`${adAccountId}/insights`, params);
-    }
-
+  let data = await apiGet(path, params);
+  while (data) {
     if (data.data) all = all.concat(data.data);
-    nextUrl = data.paging?.next || null;
-  } while (nextUrl);
+    data = await apiNextPage(data, path, params);
+  }
 
   return all;
 }
@@ -389,7 +421,8 @@ async function loadShopify() {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        client: currentClient.key, metaToken: getToken(),
+        client: currentClient.key,
+        ...(SHARE_KEY ? { shareKey: SHARE_KEY } : { metaToken: getToken() }),
         since: d.since, until: d.until, compSince: d.compSince, compUntil: d.compUntil
       })
     });
@@ -570,25 +603,16 @@ async function fetchAdThumbnails(adAccountId) {
     ].join(",");
 
     let all = [];
-    let next = null;
     let pageCount = 0;
-    do {
-      let data;
-      if (next) {
-        const res = await fetch(next);
-        data = await res.json();
-        if (data.error) throw new Error(data.error.message);
-      } else {
-        data = await apiGet(`${adAccountId}/ads`, {
-          fields: `id,name,creative{${creativeFields}}`,
-          limit: 50
-        });
-      }
+    const adsPath   = `${adAccountId}/ads`;
+    const adsParams = { fields: `id,name,creative{${creativeFields}}`, limit: 50 };
+    let data = await apiGet(adsPath, adsParams);
+    while (data) {
       if (data.data) all = all.concat(data.data);
-      next = data.paging?.next || null;
       pageCount++;
       if (pageCount > 40) { console.warn("Thumbnail fetch: aborting at 40 pages"); break; } // safety
-    } while (next);
+      data = await apiNextPage(data, adsPath, adsParams);
+    }
     console.log(`Thumbnails: fetched ${all.length} ads across ${pageCount} page(s) for ${adAccountId}`);
 
     // Pass 1: extract whatever URL we can immediately, collect unresolved hashes / story-ids / video-ids
@@ -881,21 +905,95 @@ function attachSortListeners() {
   });
 }
 
-/* ── LocalStorage for editable sections ───────────────────── */
-function editableKey(type) {
-  const clientKey = currentClient?.key || "unknown";
-  const range     = currentRange === "custom"
+/* ── Notes: editable sections + Analysis targets ──────────── */
+// Saved in this browser (as before) and, for the agency, in Supabase through the
+// client-report function, so a client opening their private link sees them.
+// The function only accepts writes from a Meta token that can see every client.
+let _notes          = {};    // note_key -> content, from client-report
+let _notesSynced    = false; // true once notes loaded from the server
+const _noteTimers   = {};
+
+function rangeKey() {
+  return currentRange === "custom"
     ? `${currentDates?.since}_${currentDates?.until}`
     : currentRange;
-  return `editorial_${clientKey}_${range}_${type}`;
+}
+
+function editableKey(type) {
+  const clientKey = currentClient?.key || "unknown";
+  return `editorial_${clientKey}_${rangeKey()}_${type}`;
+}
+
+function editorialNoteKey(range, type) {
+  return `editorial.${range}.${type}`.toLowerCase();
+}
+
+async function loadNotes() {
+  let body;
+  if (SHARE_KEY)       body = { action: "notes", key: SHARE_KEY };
+  else if (getToken()) body = { action: "notes", client: currentClient.key, metaToken: getToken() };
+  else return;
+  try {
+    _notes = (await clientReportCall(body)).notes || {};
+    _notesSynced = true;
+    if (!SHARE_KEY) uploadLocalNotes();
+  } catch (err) {
+    console.warn("Notes not synced:", err.message);
+  }
+}
+
+function saveNoteRemote(noteKey, content) {
+  if (SHARE_KEY || !_notesSynced) return;
+  _notes[noteKey] = content;
+  clearTimeout(_noteTimers[noteKey]);
+  _noteTimers[noteKey] = setTimeout(() => {
+    clientReportCall({
+      action: "save_note", client: currentClient.key, metaToken: getToken(),
+      note_key: noteKey, content
+    }).catch(err => console.warn(`Couldn't save "${noteKey}":`, err.message));
+  }, 800);
+}
+
+// One-time carry-over: notes written before server sync lived only in this browser.
+function uploadLocalNotes() {
+  const prefix = `editorial_${currentClient.key}_`;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k?.startsWith(prefix)) continue;
+    const m = k.slice(prefix.length).match(/^(.+)_(summary|nextsteps)$/);
+    const noteKey = m && editorialNoteKey(m[1], m[2]);
+    const local   = localStorage.getItem(k);
+    if (noteKey && local && !(noteKey in _notes)) saveNoteRemote(noteKey, local);
+  }
+  for (const [noteKey, storeKey] of [
+    ["target_roas", `analysis_target_roas::${currentClient.key}`],
+    ["target_cac",  `analysis_target_cac::${currentClient.key}`]
+  ]) {
+    const local = localStorage.getItem(storeKey);
+    if (local != null && !(noteKey in _notes)) saveNoteRemote(noteKey, local);
+  }
 }
 
 function saveEditorial(type, html) {
   localStorage.setItem(editableKey(type), html);
+  saveNoteRemote(editorialNoteKey(rangeKey(), type), html);
 }
 
 function loadEditorial(type) {
-  return localStorage.getItem(editableKey(type)) || "";
+  const remote = _notes[editorialNoteKey(rangeKey(), type)];
+  if (remote != null) return remote;
+  return SHARE_KEY ? "" : (localStorage.getItem(editableKey(type)) || "");
+}
+
+// Fill the editable blocks, unless the user has already started typing in one.
+// On a client link the blocks follow the selected date range (blank if none).
+function applyEditorial() {
+  ["summary", "nextsteps"].forEach(type => {
+    const el = document.getElementById(`editorial-${type}`);
+    if (!el || el.dataset.edited) return;
+    const saved = loadEditorial(type);
+    if (saved || SHARE_KEY) el.innerHTML = saved;
+  });
 }
 
 function initEditorialBlocks() {
@@ -903,10 +1001,18 @@ function initEditorialBlocks() {
     const el = document.getElementById(`editorial-${type}`);
     if (!el) return;
 
+    if (SHARE_KEY) {
+      el.setAttribute("contenteditable", "false");
+      return;
+    }
+
     const saved = loadEditorial(type);
     if (saved) el.innerHTML = saved;
 
-    el.addEventListener("input", () => saveEditorial(type, el.innerHTML));
+    el.addEventListener("input", () => {
+      el.dataset.edited = "1";
+      saveEditorial(type, el.innerHTML);
+    });
 
     // Handle paste — strip color styles, handle images
     el.addEventListener("paste", e => {
@@ -1010,14 +1116,14 @@ let _adsetData     = null;
 let _adData        = null;
 
 async function loadReport() {
-  const token = getToken();
-  if (!token) {
+  if (!SHARE_KEY && !getToken()) {
     showTokenScreen();
     return;
   }
 
   showLoading(true);
   showError(null);
+  if (SHARE_KEY) applyEditorial();
   loadShopify(); // independent of Meta; renders into its own block when ready
 
   const dates = currentDates;
@@ -1407,6 +1513,7 @@ function initTokenControls() {
     if (!val) return;
     localStorage.setItem(TOKEN_KEY, val);
     hideTokenScreen();
+    loadNotes().then(applyEditorial);
     loadReport();
   });
 
@@ -1860,15 +1967,23 @@ let _analysisCache = {}; // { quarterly: cols, monthly: cols, weekly: cols }
 
 const TARGET_ROAS_DEFAULTS = { root: 2.9, toothpod: 1.0, naturebee: 2.5, lucillehealth: 1.01 };
 
+// A saved target: the server copy (what a client link shows) wins, then this
+// browser's, then the default.
+function storedTarget(noteKey, storeKey) {
+  for (const v of [_notes[noteKey], SHARE_KEY ? null : localStorage.getItem(storeKey)]) {
+    if (v != null && !isNaN(parseFloat(v))) return parseFloat(v);
+  }
+  return null;
+}
+
 function getTargetRoas() {
   const key = `analysis_target_roas::${currentClient?.key || "default"}`;
-  const stored = localStorage.getItem(key);
-  if (stored != null && !isNaN(parseFloat(stored))) return parseFloat(stored);
-  return TARGET_ROAS_DEFAULTS[currentClient?.key] ?? 1.0;
+  return storedTarget("target_roas", key) ?? TARGET_ROAS_DEFAULTS[currentClient?.key] ?? 1.0;
 }
 function setTargetRoas(value) {
   const key = `analysis_target_roas::${currentClient?.key || "default"}`;
   localStorage.setItem(key, String(value));
+  saveNoteRemote("target_roas", String(value));
 }
 
 // Target CAC (cost per purchase, in the account's currency). Opt-in per client:
@@ -1881,13 +1996,12 @@ function hasTargetCac() {
 function getTargetCac() {
   if (!hasTargetCac()) return null;
   const key = `analysis_target_cac::${currentClient.key}`;
-  const stored = localStorage.getItem(key);
-  if (stored != null && !isNaN(parseFloat(stored))) return parseFloat(stored);
-  return TARGET_CAC_DEFAULTS[currentClient.key];
+  return storedTarget("target_cac", key) ?? TARGET_CAC_DEFAULTS[currentClient.key];
 }
 function setTargetCac(value) {
   const key = `analysis_target_cac::${currentClient?.key || "default"}`;
   localStorage.setItem(key, String(value));
+  saveNoteRemote("target_cac", String(value));
 }
 
 // Show a ROAS target with up to 2 decimals: 2.8 -> "2.8", 1.01 -> "1.01"
@@ -2333,6 +2447,10 @@ function renderAnalysisFromCache() {
   const cols = _analysisCache[_analysisMode] || [];
   wrap.innerHTML = `<div class="table-wrapper">${renderAnalysisTable(cols, _analysisMode)}</div>`;
   // Wire target ROAS input
+  if (SHARE_KEY) {
+    wrap.querySelectorAll("#analysis-target-roas, #analysis-target-cac").forEach(el => { el.readOnly = true; });
+    return;
+  }
   const input = document.getElementById("analysis-target-roas");
   if (input) {
     input.addEventListener("change", e => {
@@ -2577,9 +2695,30 @@ function initReport(clientKey) {
   injectAdPreviewModal();
   initTabs();
 
-  if (!getToken()) {
+  if (SHARE_KEY) {
+    startShareMode(clientKey);
+  } else if (!getToken()) {
     showTokenScreen();
   } else {
+    loadNotes().then(applyEditorial);
     loadReport();
   }
+}
+
+// Client link: check the key belongs to this report, load the agency's notes,
+// then the data. Nothing here can change what the key is allowed to see: the
+// server decides that.
+async function startShareMode(clientKey) {
+  document.body.classList.add("share-mode");
+  hideTokenScreen();
+  try {
+    const link = await clientReportCall({ action: "link", key: SHARE_KEY });
+    if (link.client !== clientKey) throw new Error("This report link is for a different report.");
+  } catch (err) {
+    showError(err.message);
+    return;
+  }
+  await loadNotes();
+  applyEditorial();
+  loadReport();
 }

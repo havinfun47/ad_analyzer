@@ -1,14 +1,17 @@
 // Shopify KPIs for the ad analyzer's Performance Overview.
 //
 //   POST /shopify-metrics
-//   body: { client, metaToken, since, until, compSince, compUntil }   (dates yyyy-mm-dd)
+//   body: { client, metaToken | shareKey, since, until, compSince, compUntil }   (dates yyyy-mm-dd)
 //
-// Access: the caller must already be able to see the client's Meta ad account, so we
-// ask Meta with their token (the same one the report page uses) before touching
-// Shopify. The token travels in the body, not a header, so it never lands in
-// Supabase's request logs. Returns aggregates only.
+// Access, either:
+//   - metaToken: the caller must already be able to see the client's Meta ad account,
+//     so we ask Meta with their token (the same one the report page uses) before
+//     touching Shopify; or
+//   - shareKey: a private client report link (public.client_links) for this client.
+// Credentials travel in the body, not a header, so they never land in Supabase's
+// request logs. Returns aggregates only.
 //
-// Deployed with verify_jwt = false: authentication is the Meta check above.
+// Deployed with verify_jwt = false: authentication is the check above.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -143,20 +146,31 @@ Deno.serve(async (req) => {
 
   const client = CLIENTS[String(body.client ?? "")];
   if (!client) return json(req, { error: "No Shopify store for this client" }, 404);
-  if (typeof body.metaToken !== "string" || !body.metaToken) return json(req, { error: "Missing Meta token" }, 401);
+  const useShareKey = typeof body.shareKey === "string" && body.shareKey !== "";
+  if (!useShareKey && (typeof body.metaToken !== "string" || !body.metaToken)) {
+    return json(req, { error: "Missing Meta token" }, 401);
+  }
   if (!validRange(body.since, body.until)) return json(req, { error: "Invalid date range" }, 400);
   const hasCompare = body.compSince != null || body.compUntil != null;
   if (hasCompare && !validRange(body.compSince, body.compUntil)) {
     return json(req, { error: "Invalid comparison range" }, 400);
   }
 
-  if (!(await canSeeAdAccount(body.metaToken, client.adAccountId))) {
-    return json(req, { error: "This Meta token can't access this client's ad account" }, 403);
-  }
-
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
     auth: { persistSession: false },
   });
+
+  if (useShareKey) {
+    const { data: link } = await db.from("client_links")
+      .select("client_key, ad_account_id, expires_at, revoked_at")
+      .eq("key", body.shareKey as string).maybeSingle();
+    const expired = link?.expires_at && Date.parse(link.expires_at) <= Date.now();
+    if (!link || link.revoked_at || expired || link.client_key !== body.client || link.ad_account_id !== client.adAccountId) {
+      return json(req, { error: "This report link can't access this client" }, 403);
+    }
+  } else if (!(await canSeeAdAccount(body.metaToken as string, client.adAccountId))) {
+    return json(req, { error: "This Meta token can't access this client's ad account" }, 403);
+  }
   const { data: store } = await db.from("shopify_stores").select("access_token").eq("shop", client.shop).maybeSingle();
   if (!store) return json(req, { error: "Shopify store not connected" }, 409);
 
