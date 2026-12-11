@@ -81,7 +81,7 @@ const FORECAST_INPUTS = [
 // "ratio" compares straight. good: 1 higher is better, -1 lower is better, 0 neither.
 const FORECAST_ROWS = [
   { section: "Media Metrics", note: "Meta" },
-  { key: "spend",           label: "Spend",              fmt: "money", kind: "sum",   good: 0 },
+  { key: "spend",           label: "Spend",              fmt: "money", kind: "sum",   good: "target" },
   { key: "cpm",             label: "CPM",                fmt: "money", kind: "ratio", good: -1 },
   { key: "impressions",     label: "Impressions",        fmt: "int",   kind: "sum",   good: 1 },
   { key: "ctr",             label: "CTR",                fmt: "pct",   kind: "ratio", good: 1 },
@@ -99,7 +99,7 @@ const FORECAST_ROWS = [
   { key: "ncAov",           label: "NC AOV",             fmt: "money", kind: "ratio", good: 1 },
   { key: "firstOrderRoas",  label: "First Order ROAS",   fmt: "x",     kind: "ratio", good: 1 },
   { section: "All Customers" },
-  { key: "spend",           label: "Spend",              fmt: "money", kind: "sum",   good: 0 },
+  { key: "spend",           label: "Spend",              fmt: "money", kind: "sum",   good: "target" },
   { key: "totalCustomers",  label: "Total Customers",    fmt: "int",   kind: "sum",   good: 1 },
   { key: "totalNCs",        label: "Total NCs",          fmt: "int",   kind: "sum",   good: 1 },
   { key: "rcs",             label: "Total RCs",          fmt: "int",   kind: "sum",   good: 1 },
@@ -339,8 +339,14 @@ function pacingFor(row, actual, forecast, m) {
   return actual / forecast;
 }
 
+// good: 1 = higher is better, -1 = lower is better (costs), "target" = on plan is
+// best either way (spend: green within 10% of plan, yellow within 20%).
 function pacingClass(p, good) {
   if (p == null || !good) return "";
+  if (good === "target") {
+    const off = Math.abs(p - 1);
+    return off <= 0.1 ? "fc-good" : off <= 0.2 ? "fc-warn" : "fc-bad";
+  }
   const r = good > 0 ? p : 1 / p;
   return r >= 1 ? "fc-good" : r >= 0.9 ? "fc-warn" : "fc-bad";
 }
@@ -587,6 +593,7 @@ function initForecastTab() {
         Use Edit forecast to add next month's numbers or change a month; anyone with this report's link can do so.</p>
         <p><strong>Pacing</strong>: for counts and revenue in the current month, month-to-date projected to the full month ÷ forecast; otherwise actual ÷ forecast.
         Green is on or ahead of forecast (for costs, at or under), yellow within 10%, red further behind.
+        Spend is green within 10% of plan either way, yellow within 20%, red beyond.
         This month's actuals run to yesterday.</p>
         <p><strong>LTV ROAS</strong> counts a new subscriber at ${formatCurrency(forecastSettings().subLtv3m, currentClient.currency || "USD")} (3 months) and ${formatCurrency(forecastSettings().subLtv6m, currentClient.currency || "USD")} (6 months) gross, and other new customers at their first order.</p>
       </div>
