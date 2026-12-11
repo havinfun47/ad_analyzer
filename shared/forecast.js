@@ -16,6 +16,8 @@
      - Shopify (shopify-metrics, mode "monthly"): new / total customers,
        new-customer subscriptions, and net sales (less discounts and returns,
        no shipping or taxes), split new vs returning.
+       New subs are subscriptions started that month by anyone: subscription
+       orders placed at checkout, leaving out renewals that Loop creates.
    Every other row is worked out the same way for forecasts and actuals, with
    the sheet's formulas.
    ============================================================ */
@@ -78,7 +80,7 @@ const FORECAST_ROWS = [
   { key: "paidNCs",         label: "New Customers (Paid)",    fmt: "int", kind: "sum", good: 1 },
   { key: "organicNCs",      label: "New Customers (Organic)", fmt: "int", kind: "sum", good: 1 },
   { key: "organicRate",     label: "Organic NC Rate",    fmt: "pct",   kind: "ratio", good: 1 },
-  { key: "paidCac",         label: "NC Paid CPA (CAC)",  fmt: "money", kind: "ratio", good: -1 },
+  { key: "paidCac",         label: "NC Meta CPA (CAC)",  fmt: "money", kind: "ratio", good: -1 },
   { key: "totalCac",        label: "NC Total CPA (CAC)", fmt: "money", kind: "ratio", good: -1 },
   { key: "ncNetRevenue",    label: "NC Net Revenue",     fmt: "money", kind: "sum",   good: 1 },
   { key: "ncAov",           label: "NC AOV",             fmt: "money", kind: "ratio", good: 1 },
@@ -273,7 +275,8 @@ async function fetchForecastShopify(withData) {
       totalCustomers: m.customers,
       ncNetRevenue:   m.newNetSales,
       netRevenue:     m.netSales,
-      newSubs:        m.newSubs
+      // Subscriptions started that month (checkout orders, not Loop renewals)
+      newSubs:        m.subscriptionStarts ?? m.newSubs
     };
   }
   return byMonth;
@@ -517,7 +520,8 @@ function initForecastTab() {
       <div id="forecast-table-wrap"></div>
       <div class="fc-notes">
         <p><strong>Actuals</strong> are live. Spend, impressions, clicks (link clicks) and paid new customers (purchases) come from Meta only.
-        Customers, subscriptions and revenue come from Shopify, store-wide; revenue is net sales (after discounts and returns, excluding shipping and taxes).
+        Customers and revenue come from Shopify, store-wide; revenue is net sales (after discounts and returns, excluding shipping and taxes).
+        New subs are subscriptions started that month by new or existing customers: subscription orders placed at checkout, not renewals.
         Organic new customers are Shopify's new customers minus Meta's purchases.</p>
         <p><strong>Forecasts</strong> come from the Top Level View sheet, which plans spend across Meta and Google, so spend pacing compares Meta against that total.
         Use Edit forecast to add next month's numbers or change a month; anyone with this report's link can do so.</p>

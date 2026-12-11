@@ -5,6 +5,9 @@
 //     -> Performance Overview KPIs for a period and its comparison period.
 //   body: { client, metaToken | shareKey, mode: "monthly", months: [{ since, until }, ...] }
 //     -> Forecasting tab actuals, one entry per month (up to MAX_MONTHS).
+//        subscriptionStarts counts subscriptions started that month, by new or
+//        returning customers: subscription orders placed at checkout. Renewals are
+//        created by the subscription app (Loop), so its sales channel is left out.
 //
 // Access, either:
 //   - metaToken: the caller must already be able to see the client's Meta ad account,
@@ -35,6 +38,8 @@ const ALLOWED_ORIGINS = new Set([
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_RANGE_DAYS = 400;
 const MAX_MONTHS = 24;
+// Sales channel of the app that creates subscription renewal orders.
+const SUBSCRIPTION_APP_CHANNEL = /loop/i;
 
 function cors(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") ?? "";
@@ -145,12 +150,26 @@ async function periodMetrics(shop: string, token: string, since: string, until: 
 // sales (gross sales less discounts and returns; no shipping or taxes).
 async function monthMetrics(shop: string, token: string, since: string, until: string) {
   const range = `SINCE ${since} UNTIL ${until}`;
-  const [split, totals] = await Promise.all([
+  const [split, totals, channels] = await Promise.all([
     shopifyql(shop, token,
       `FROM sales SHOW orders, net_sales GROUP BY subscription_or_one_time, new_or_returning_customer ${range}`),
     shopifyql(shop, token,
       `FROM sales SHOW net_sales, customers, new_customers, returning_customers ${range}`),
+    // Optional: if this fails, New Subs falls back to new customers' subscription orders.
+    shopifyql(shop, token,
+      `FROM sales SHOW orders GROUP BY subscription_or_one_time, sales_channel ${range}`).catch(() => null),
   ]);
+  let subscriptionStarts: number | null = null;
+  const subscriptionOrdersByChannel: Record<string, number> = {};
+  if (channels) {
+    subscriptionStarts = 0;
+    for (const r of channels.rows) {
+      if (r.subscription_or_one_time !== "subscription") continue;
+      const channel = r.sales_channel || "Unknown";
+      subscriptionOrdersByChannel[channel] = (subscriptionOrdersByChannel[channel] ?? 0) + num(r.orders);
+      if (!SUBSCRIPTION_APP_CHANNEL.test(channel)) subscriptionStarts += num(r.orders);
+    }
+  }
   let newSubs = 0, newNetSales = 0;
   for (const r of split.rows) {
     if (r.new_or_returning_customer !== "New") continue;
@@ -167,6 +186,8 @@ async function monthMetrics(shop: string, token: string, since: string, until: s
       newCustomers: num(t.new_customers),
       returningCustomers: num(t.returning_customers),
       newSubs,
+      subscriptionStarts,
+      subscriptionOrdersByChannel,
     },
   };
 }
