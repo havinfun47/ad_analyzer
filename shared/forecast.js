@@ -45,6 +45,39 @@ const FORECAST_SEEDS = {
   }
 };
 
+// The sheet's own forecast numbers, by sheet row (Top Level View, column per
+// month), shown as-is until a month's forecast is edited on the page. Blank cells
+// are left out; null is an error cell (#DIV/0!). Both show as "—".
+const FORECAST_SHEET_VALUES = {
+  lucillehealth: {
+    "2026-07": { 3: 14500, 4: 46.84615385, 5: 309523.8095, 6: 0.01903076923, 7: 5890.47619,
+               8: 2.461600647, 9: 0, 11: 47.455, 12: 0, 13: 47.455, 14: 0.35, 18: null, 19: 0,
+               21: 14500, 22: 47.455, 25: null, 31: 0, 32: 0, 33: null },
+    "2026-08": { 3: 20000, 4: 48.8372093, 5: 409523.8095, 6: 0.0198505814, 7: 8129.285714, 8: 2.460240752,
+               9: 0, 11: 116, 12: 0, 13: 116, 14: 0.3307139593, 17: 14425.61095, 18: null,
+               19: 0.7212805475, 21: 20000, 22: 116, 25: null, 30: 14425.61095, 31: -14425.61095, 32: 0,
+               33: null },
+    "2026-09": { 3: 16850, 4: 54.7556671, 5: 307730.7043, 6: 0.02285998954, 7: 7034.72068, 8: 2.395262124,
+               9: 0.02016080336, 11: 158.7600228, 12: 141.8256203, 13: 16.93440243, 14: 0.1194029851,
+               15: 118.807871, 16: 106.1350314, 17: 8955.074861, 18: 56.40635914, 19: 0.5314584487,
+               21: 16850, 22: 272.0664951, 23: 158.7600228, 24: 81.37470383, 25: 78.54044648,
+               26: 67.5502513, 27: 0.4254865307, 29: 15346.28043, 30: 8955.074861, 31: 6391.205571,
+               32: 0.9107584826, 33: 1.004805874, 34: 1.292646114 },
+    "2026-10": { 3: 24500, 4: 56.7151884, 5: 431983.0488, 6: 0.02209616733, 7: 9545.16973, 8: 2.566743253,
+               9: 0.0221018148, 11: 263.8655736, 12: 210.9655736, 13: 52.9, 14: 0.2004808709,
+               15: 116.1326921, 16: 92.85030884, 17: 12936.79778, 18: 49.0279865, 19: 0.5280325624,
+               21: 24500, 22: 395.8655736, 23: 263.8655736, 24: 132, 25: 73.27575758, 26: 72.1359122,
+               27: 0.273381295, 29: 22609.19778, 30: 12936.79778, 31: 9672.4, 32: 0.9228243991,
+               33: 0.8974038045, 34: 1.108806192 },
+    "2026-11": { 3: 26000, 4: 92.60110294, 5: 280774.1935, 6: 0.02821001838, 7: 7920.645161,
+               8: 3.282560886, 9: 0.03158953217, 11: 330.2094752, 12: 250.2094752, 13: 80.0,
+               14: 0.2422704556, 15: 103.9129313, 16: 78.73789808, 17: 17910.56193, 18: 54.24,
+               19: 0.6888677666, 21: 26000, 22: 470.2094752, 23: 330.2094752, 24: 140.0, 25: 68.26,
+               26: 115.5733163, 27: 0.35, 29: 27466.96193, 30: 17910.56193, 31: 9556.4, 32: 1.056421613,
+               33: 1.223349903, 34: 1.542510061 }
+  }
+};
+
 // Actuals entered by hand instead of the live number, per month. New Subs only:
 // the brand's sheet (Top Level View, from Loop) for May–October.
 const ACTUAL_SEEDS = {
@@ -114,6 +147,9 @@ const FORECAST_ROWS = [
   { key: "ltv3m",           label: "NC 3M Gross LTV ROAS", fmt: "x",   kind: "ratio", good: 1 },
   { key: "ltv6m",           label: "NC 6M Gross LTV ROAS", fmt: "x",   kind: "ratio", good: 1 }
 ];
+// The rows are in the sheet's order, one sheet row each from row 2 (section
+// headings included), so FORECAST_SHEET_VALUES can be read by row.
+FORECAST_ROWS.forEach((row, i) => { row.sheetRow = i + 2; });
 
 /* ── Small helpers ─────────────────────────────────────────── */
 const fcNum = v => (v == null || v === "" || isNaN(v) ? null : Number(v));
@@ -214,6 +250,14 @@ function actualOverridesFor(ym) {
     catch { /* fall through to the seed */ }
   }
   return ACTUAL_SEEDS[currentClient.key]?.[ym] || {};
+}
+
+// The sheet's forecast numbers for the month, by sheet row, while the month's
+// forecast hasn't been edited on the page; else null.
+function forecastSheetFor(ym) {
+  const saved = typeof _notes !== "undefined" ? _notes[forecastNoteKey(ym)] : undefined;
+  if (saved != null && saved !== "") return null;
+  return FORECAST_SHEET_VALUES[currentClient.key]?.[ym] || null;
 }
 
 // The month's forecast inputs: the version saved on the page, else the sheet's.
@@ -331,7 +375,7 @@ async function loadForecast() {
 
 /* ── Render ────────────────────────────────────────────────── */
 function pacingFor(row, actual, forecast, m) {
-  if (actual == null || forecast == null || forecast === 0 || !m.hasData) return null;
+  if (actual == null || forecast == null || forecast <= 0 || !m.hasData) return null;
   if (row.kind === "sum" && m.current) {
     const [, , d] = m.until.split("-").map(Number);
     return (actual / d * daysInMonth(m.ym)) / forecast;
@@ -359,9 +403,13 @@ function renderForecast() {
 
   const cols = _fc.months.map(m => {
     const fInput = forecastFor(m.ym);
+    const sheet  = forecastSheetFor(m.ym);
+    const derived = fInput ? deriveForecastRows(fInput, settings) : null;
     return {
       m,
-      forecast: fInput ? deriveForecastRows(fInput, settings) : null,
+      // Unedited months show the sheet's numbers exactly; edited ones are worked out.
+      forecast: sheet || derived,
+      forecastValue: row => sheet ? (sheet[row.sheetRow] ?? null) : derived?.[row.key] ?? null,
       actual:   m.hasData ? deriveForecastRows({ ...(_fc.actuals[m.ym] || {}), ...actualOverridesFor(m.ym) }, settings) : null,
       manual:   m.hasData ? actualOverridesFor(m.ym) : {}
     };
@@ -390,7 +438,7 @@ function renderForecast() {
       }).join("")}</tr>`;
     }
     const cells = cols.map(c => {
-      const f = c.forecast ? c.forecast[row.key] : null;
+      const f = c.forecast ? c.forecastValue(row) : null;
       const a = c.actual ? c.actual[row.key] : null;
       const parts = [];
       if (c.forecast) parts.push(`<td class="td-num fc-f fc-first">${fmtForecast(f, row.fmt, currency)}</td>`);
