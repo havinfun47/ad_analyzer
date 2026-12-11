@@ -775,6 +775,7 @@ function attachSortListeners() {
 // The function only accepts writes from a Meta token that can see every client.
 let _notes          = {};    // note_key -> content, from client-report
 let _notesSynced    = false; // true once notes loaded from the server
+let _notesPromise   = null;  // the latest loadNotes() call, for code that needs notes first
 const _noteTimers   = {};
 
 function rangeKey() {
@@ -792,7 +793,11 @@ function editorialNoteKey(range, type) {
   return `editorial.${range}.${type}`.toLowerCase();
 }
 
-async function loadNotes() {
+function loadNotes() {
+  return (_notesPromise = fetchNotes());
+}
+
+async function fetchNotes() {
   let body;
   if (SHARE_KEY)       body = { action: "notes", key: SHARE_KEY };
   else if (getToken()) body = { action: "notes", client: currentClient.key, metaToken: getToken() };
@@ -1264,6 +1269,7 @@ function initReport(clientKey) {
   initDateControls();
   initEditorialBlocks();
   injectAdPreviewModal();
+  if (currentClient.forecast && typeof initForecastTab === "function") initForecastTab();
 
   if (SHARE_KEY) {
     startShareMode(clientKey);

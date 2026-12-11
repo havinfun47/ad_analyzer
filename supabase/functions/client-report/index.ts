@@ -20,6 +20,10 @@
 //       Writing (and the agency read) needs a Meta token that can see EVERY client's
 //       ad account in client_links: only the agency can. Tokens travel in the body,
 //       never the URL, so they stay out of request logs.
+//   { action: "save_note", key, note_key, content }
+//       A report link may save ONE kind of note: its own client's monthly forecast
+//       (note_key "forecast.<yyyy-mm>"), as a small JSON object of numbers, or ""
+//       to go back to the sheet's numbers. Summary and Next Steps stay agency-only.
 //
 // Deployed with verify_jwt = false: authentication is the share key or Meta check.
 
@@ -202,6 +206,29 @@ async function proxyMeta(link: Link, path: unknown, rawParams: unknown) {
 const NOTE_KEY = /^[a-z0-9_:.-]{1,100}$/;
 const MAX_NOTE_CHARS = 5_000_000; // pasted screenshots arrive as data: URLs
 
+// Monthly forecasts (shared/forecast.js): the only notes a report link may write.
+const FORECAST_NOTE_KEY = /^forecast\.20[0-9]{2}-(0[1-9]|1[0-2])$/;
+const FORECAST_FIELDS = new Set([
+  "spend", "impressions", "clicks", "paidNCs", "organicNCs", "ncNetRevenue",
+  "rcs", "rcNetRevenue", "newSubs", "totalCustomers",
+]);
+
+// "" (back to the sheet's numbers) or a JSON object of known fields holding
+// non-negative numbers; "{}" means the month has no forecast.
+function checkForecastContent(content: string) {
+  if (content === "") return;
+  if (content.length > 2000) throw new HttpError(400, "Forecast is too long");
+  let v: unknown;
+  try { v = JSON.parse(content); } catch { throw new HttpError(400, "Forecast isn't valid"); }
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new HttpError(400, "Forecast isn't valid");
+  for (const [k, n] of Object.entries(v as Record<string, unknown>)) {
+    if (!FORECAST_FIELDS.has(k)) throw new HttpError(400, `Unknown forecast field: ${k}`);
+    if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > 1e10) {
+      throw new HttpError(400, `Forecast ${k} must be a number of 0 or more`);
+    }
+  }
+}
+
 async function readNotes(clientKey: string) {
   const { data, error } = await db.from("client_notes").select("note_key, content").eq("client_key", clientKey);
   if (error) throw new HttpError(500, "Couldn't read notes");
@@ -234,9 +261,17 @@ Deno.serve(async (req) => {
         return json(req, { notes: await readNotes(clientKey) });
       }
       case "save_note": {
-        const clientKey = await requireAgency(body.metaToken, body.client);
         if (typeof body.note_key !== "string" || !NOTE_KEY.test(body.note_key)) throw new HttpError(400, "Bad note key");
         if (typeof body.content !== "string" || body.content.length > MAX_NOTE_CHARS) throw new HttpError(400, "Bad note content");
+        const isForecast = FORECAST_NOTE_KEY.test(body.note_key);
+        let clientKey: string;
+        if (body.key != null) {
+          if (!isForecast) throw new HttpError(403, "A report link can only change the forecast");
+          clientKey = (await linkForKey(body.key)).client_key;
+        } else {
+          clientKey = await requireAgency(body.metaToken, body.client);
+        }
+        if (isForecast) checkForecastContent(body.content);
         const { error } = body.content === ""
           ? await db.from("client_notes").delete().eq("client_key", clientKey).eq("note_key", body.note_key)
           : await db.from("client_notes").upsert({

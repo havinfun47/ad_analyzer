@@ -2,6 +2,9 @@
 //
 //   POST /shopify-metrics
 //   body: { client, metaToken | shareKey, since, until, compSince, compUntil }   (dates yyyy-mm-dd)
+//     -> Performance Overview KPIs for a period and its comparison period.
+//   body: { client, metaToken | shareKey, mode: "monthly", months: [{ since, until }, ...] }
+//     -> Forecasting tab actuals, one entry per month (up to MAX_MONTHS).
 //
 // Access, either:
 //   - metaToken: the caller must already be able to see the client's Meta ad account,
@@ -31,6 +34,7 @@ const ALLOWED_ORIGINS = new Set([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_RANGE_DAYS = 400;
+const MAX_MONTHS = 24;
 
 function cors(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") ?? "";
@@ -137,6 +141,43 @@ async function periodMetrics(shop: string, token: string, since: string, until: 
   };
 }
 
+// Forecasting tab: one month's customer counts, new-customer subscriptions and net
+// sales (gross sales less discounts and returns; no shipping or taxes).
+async function monthMetrics(shop: string, token: string, since: string, until: string) {
+  const range = `SINCE ${since} UNTIL ${until}`;
+  const [split, totals] = await Promise.all([
+    shopifyql(shop, token,
+      `FROM sales SHOW orders, net_sales GROUP BY subscription_or_one_time, new_or_returning_customer ${range}`),
+    shopifyql(shop, token,
+      `FROM sales SHOW net_sales, customers, new_customers, returning_customers ${range}`),
+  ]);
+  let newSubs = 0, newNetSales = 0;
+  for (const r of split.rows) {
+    if (r.new_or_returning_customer !== "New") continue;
+    newNetSales += num(r.net_sales);
+    if (r.subscription_or_one_time === "subscription") newSubs += num(r.orders);
+  }
+  const t = totals.rows[0] ?? {};
+  return {
+    currency: split.currency,
+    metrics: {
+      netSales: num(t.net_sales),
+      newNetSales,
+      customers: num(t.customers),
+      newCustomers: num(t.new_customers),
+      returningCustomers: num(t.returning_customers),
+      newSubs,
+    },
+  };
+}
+
+// A few months at a time, so a long history doesn't hit Shopify's rate limit.
+async function inBatches<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += size) out.push(...await Promise.all(items.slice(i, i + size).map(fn)));
+  return out;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req) });
   if (req.method !== "POST") return json(req, { error: "Use POST" }, 405);
@@ -150,8 +191,16 @@ Deno.serve(async (req) => {
   if (!useShareKey && (typeof body.metaToken !== "string" || !body.metaToken)) {
     return json(req, { error: "Missing Meta token" }, 401);
   }
-  if (!validRange(body.since, body.until)) return json(req, { error: "Invalid date range" }, 400);
-  const hasCompare = body.compSince != null || body.compUntil != null;
+  const monthly = body.mode === "monthly";
+  const months = (monthly && Array.isArray(body.months) ? body.months : []) as { since?: unknown; until?: unknown }[];
+  if (monthly) {
+    if (!months.length || months.length > MAX_MONTHS || !months.every((m) => m && validRange(m.since, m.until))) {
+      return json(req, { error: "Invalid months" }, 400);
+    }
+  } else if (!validRange(body.since, body.until)) {
+    return json(req, { error: "Invalid date range" }, 400);
+  }
+  const hasCompare = !monthly && (body.compSince != null || body.compUntil != null);
   if (hasCompare && !validRange(body.compSince, body.compUntil)) {
     return json(req, { error: "Invalid comparison range" }, 400);
   }
@@ -173,6 +222,19 @@ Deno.serve(async (req) => {
   }
   const { data: store } = await db.from("shopify_stores").select("access_token").eq("shop", client.shop).maybeSingle();
   if (!store) return json(req, { error: "Shopify store not connected" }, 409);
+
+  if (monthly) {
+    try {
+      const results = await inBatches(months, 4, (m) =>
+        monthMetrics(client.shop, store.access_token, m.since as string, m.until as string));
+      return json(req, {
+        currency: results[0]?.currency ?? null,
+        months: results.map((r, i) => ({ since: months[i].since, until: months[i].until, ...r.metrics })),
+      });
+    } catch (err) {
+      return json(req, { error: (err as Error).message }, 502);
+    }
+  }
 
   try {
     const [current, previous] = await Promise.all([

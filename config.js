@@ -26,7 +26,8 @@ const CLIENTS = {
     adAccountId: "act_1685611612853923",
     currency: "USD",
     logo: null,
-    shopify: true   // Shopify KPIs in Performance Overview (store set in supabase/functions/shopify-metrics)
+    shopify: true,  // Shopify KPIs in Performance Overview (store set in supabase/functions/shopify-metrics)
+    forecast: true  // Forecasting tab (shared/forecast.js; the page must load that script)
   }
 };
 

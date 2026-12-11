@@ -1332,3 +1332,161 @@ input[type="date"]:focus { border-color: var(--accent); }
 .share-mode #btn-reenter,
 .share-mode .editorial-toolbar { display: none !important; }
 .share-mode .editorial-content:empty::before { content: "No notes for this period yet."; }
+
+/* ============================================================
+   Forecasting tab (shared/forecast.js)
+   ============================================================ */
+#report #tab-bar {
+  background: none;
+  padding: 0;
+  margin: -16px 0 32px;
+}
+
+/* One view at a time: the report (with its loading/error states) or the forecast */
+body:not(.view-forecast) #forecast-content { display: none; }
+body.view-forecast #report-content,
+body.view-forecast #loading-state,
+body.view-forecast #error-state,
+body.view-forecast .date-select-wrapper,
+body.view-forecast .custom-date-row,
+body.view-forecast .report-period { display: none !important; }
+
+.fc-header { gap: 12px; }
+
+.fc-table { font-size: 12px; }
+.fc-table th,
+.fc-table td { padding: 9px 12px; white-space: nowrap; }
+.fc-table th { cursor: default; }
+.fc-table th:hover { color: var(--text-muted); }
+
+/* Metric names stay put while the months scroll */
+.fc-table .fc-label {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+  text-align: left;
+  min-width: 210px;
+  color: var(--text);
+  font-weight: 500;
+  border-right: 1px solid var(--border);
+}
+.fc-table thead .fc-label { background: var(--bg-elevated); }
+.fc-table tbody tr:nth-child(even) td.fc-label { background: #131313; }
+.fc-table tbody tr:hover td.fc-label { background: #171717; }
+.fc-table tbody tr.fc-section:hover td { background: var(--bg-elevated) !important; }
+
+.fc-table th.fc-month {
+  text-align: center;
+  color: var(--text);
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.fc-table .fc-first { border-left: 1px solid var(--border); }
+.fc-table th.fc-sub { font-size: 9px; }
+
+.fc-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  vertical-align: 1px;
+}
+
+.fc-table tr.fc-section td {
+  background: var(--bg-elevated) !important;
+  font-family: var(--font-head);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding-top: 12px;
+}
+.fc-section-note {
+  margin-left: 6px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--text-dim);
+}
+
+.fc-table td.fc-f { color: var(--text-muted); }
+.fc-table td.fc-a { color: var(--text); }
+.fc-table td.fc-p { font-weight: 600; color: var(--text-muted); }
+.fc-table td.fc-good { color: var(--accent); }
+.fc-table td.fc-warn { color: var(--yellow); }
+.fc-table td.fc-bad  { color: var(--red); }
+
+.fc-notes {
+  margin-top: 16px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  max-width: 920px;
+}
+.fc-notes p + p { margin-top: 6px; }
+.fc-notes strong { color: var(--text); font-weight: 600; }
+
+/* Forecast editor */
+.fc-editor {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.fc-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.fc-editor input,
+.fc-editor select {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.fc-editor input:focus,
+.fc-editor select:focus { outline: none; border-color: var(--accent); }
+.fc-editor-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+.fc-editor-head label { min-width: 200px; }
+.fc-editor-note { font-size: 11px; color: var(--text-muted); padding-bottom: 8px; }
+.fc-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+.fc-editor-help { margin-top: 12px; font-size: 11px; color: var(--text-muted); }
+.fc-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+.fc-editor-actions .btn-primary { width: auto; margin-top: 0; padding: 8px 18px; font-size: 12px; }
+.fc-editor-status { font-size: 12px; color: var(--text-muted); }
+.fc-editor-status.ok  { color: var(--accent); }
+.fc-editor-status.err { color: var(--red); }
+
+@media print {
+  body.view-forecast .fc-table { font-size: 9px; }
+  body.view-forecast .table-scroll { overflow: visible; }
+  .fc-table .fc-label { position: static; }
+}
