@@ -1473,6 +1473,11 @@ body.view-forecast .report-period { display: none !important; }
   gap: 12px;
 }
 .fc-editor-help { margin-top: 12px; font-size: 11px; color: var(--text-muted); }
+.fc-editor-sub {
+  margin: 20px 0 10px; font-size: 10px; font-weight: 600; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--text-muted);
+}
+.fc-table td.fc-manual::after { content: "*"; margin-left: 2px; color: var(--text-muted); }
 .fc-editor-actions {
   display: flex;
   align-items: center;

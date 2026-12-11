@@ -16,8 +16,8 @@
      - Shopify (shopify-metrics, mode "monthly"): new / total customers,
        new-customer subscriptions, and net sales (less discounts and returns,
        no shipping or taxes), split new vs returning.
-       New subs are subscriptions started that month by anyone: subscription
-       orders placed at checkout, leaving out renewals that Loop creates.
+   Actual New Subs can be entered by hand per month (agency only), saved as
+   `actual.<yyyy-mm>` notes; ACTUAL_SEEDS holds the brand's sheet numbers.
    Every other row is worked out the same way for forecasts and actuals, with
    the sheet's formulas.
    ============================================================ */
@@ -44,6 +44,19 @@ const FORECAST_SEEDS = {
                  rcs: 140, rcNetRevenue: 9556.4, newSubs: 115.5733163 }
   }
 };
+
+// Actuals entered by hand instead of the live number, per month. New Subs only:
+// the brand's sheet (Top Level View, from Loop) for May–October.
+const ACTUAL_SEEDS = {
+  lucillehealth: {
+    "2026-05": { newSubs: 12 }, "2026-06": { newSubs: 61 }, "2026-07": { newSubs: 33 },
+    "2026-08": { newSubs: 63 }, "2026-09": { newSubs: 38 }, "2026-10": { newSubs: 59 }
+  }
+};
+// Actual inputs that can be entered by hand.
+const ACTUAL_INPUTS = [
+  { key: "newSubs", label: "New subscriptions (actual)", source: "Shopify's count of new customers' subscription orders" }
+];
 
 // Per-client settings: first month shown, and the gross LTV of a new subscriber
 // used by the "NC 3M / 6M Gross LTV ROAS" rows (from the sheet's retention curve).
@@ -190,6 +203,18 @@ function forecastSettings() {
 }
 
 function forecastNoteKey(ym) { return `forecast.${ym}`; }
+function actualNoteKey(ym)   { return `actual.${ym}`; }
+
+// Hand-entered actuals for the month: the version saved on the page, else the
+// seed. A saved "{}" means use the live numbers.
+function actualOverridesFor(ym) {
+  const saved = typeof _notes !== "undefined" ? _notes[actualNoteKey(ym)] : undefined;
+  if (saved != null && saved !== "") {
+    try { const v = JSON.parse(saved); if (v && typeof v === "object") return v; }
+    catch { /* fall through to the seed */ }
+  }
+  return ACTUAL_SEEDS[currentClient.key]?.[ym] || {};
+}
 
 // The month's forecast inputs: the version saved on the page, else the sheet's.
 // A saved "{}" means that month's forecast was removed.
@@ -275,8 +300,7 @@ async function fetchForecastShopify(withData) {
       totalCustomers: m.customers,
       ncNetRevenue:   m.newNetSales,
       netRevenue:     m.netSales,
-      // Subscriptions started that month (checkout orders, not Loop renewals)
-      newSubs:        m.subscriptionStarts ?? m.newSubs
+      newSubs:        m.newSubs
     };
   }
   return byMonth;
@@ -332,7 +356,8 @@ function renderForecast() {
     return {
       m,
       forecast: fInput ? deriveForecastRows(fInput, settings) : null,
-      actual:   m.hasData ? deriveForecastRows(_fc.actuals[m.ym] || {}, settings) : null
+      actual:   m.hasData ? deriveForecastRows({ ...(_fc.actuals[m.ym] || {}), ...actualOverridesFor(m.ym) }, settings) : null,
+      manual:   m.hasData ? actualOverridesFor(m.ym) : {}
     };
   });
 
@@ -363,7 +388,13 @@ function renderForecast() {
       const a = c.actual ? c.actual[row.key] : null;
       const parts = [];
       if (c.forecast) parts.push(`<td class="td-num fc-f fc-first">${fmtForecast(f, row.fmt, currency)}</td>`);
-      if (!c.m.future) parts.push(`<td class="td-num fc-a${c.forecast ? "" : " fc-first"}">${c.m.hasData ? fmtForecast(a, row.fmt, currency) : "—"}</td>`);
+      if (!c.m.future) {
+        const live = _fc.actuals[c.m.ym]?.[row.key];
+        const manual = c.manual[row.key] != null
+          ? ` fc-manual" title="Entered by hand${live != null ? `; live: ${fmtForecast(live, row.fmt, currency)}` : ""}`
+          : "";
+        parts.push(`<td class="td-num fc-a${c.forecast ? "" : " fc-first"}${manual}">${c.m.hasData ? fmtForecast(a, row.fmt, currency) : "—"}</td>`);
+      }
       if (c.forecast && !c.m.future) {
         const p = pacingFor(row, a, f, c.m);
         parts.push(`<td class="td-num fc-p ${pacingClass(p, row.good)}">${p == null ? "—" : formatPct(p * 100)}</td>`);
@@ -417,6 +448,10 @@ function renderForecastEditor(ym) {
   const f = forecastFor(sel) || {};
   const seed = FORECAST_SEEDS[currentClient.key]?.[sel];
   const saved = _notes[forecastNoteKey(sel)];
+  // Actuals: agency only, for months that have started.
+  const canEditActuals = !SHARE_KEY && sel <= ymOf(new Date());
+  const ov = actualOverridesFor(sel);
+  const live = _fc?.actuals?.[sel] || {};
 
   panel.innerHTML = `
     <div class="fc-editor-head">
@@ -432,8 +467,17 @@ function renderForecastEditor(ym) {
         </label>`).join("")}
     </div>
     <p class="fc-editor-help">Every other row (CPM, CAC, AOV, Sub%, MER, LTV ROAS…) is worked out from these, the same way as the sheet.</p>
+    ${canEditActuals ? `
+    <div class="fc-editor-sub">Actuals</div>
+    <div class="fc-editor-grid">
+      ${ACTUAL_INPUTS.map(i => `
+        <label>${i.label}
+          <input type="number" step="any" min="0" data-actual="${i.key}" value="${ov[i.key] ?? ""}" placeholder="${live[i.key] != null ? fcNum(live[i.key]) : "—"}" />
+        </label>`).join("")}
+    </div>
+    <p class="fc-editor-help">Leave blank to use ${ACTUAL_INPUTS.map(i => i.source).join(", ")}${live.newSubs != null ? ` (${fcNum(live.newSubs)} this month)` : ""}.</p>` : ""}
     <div class="fc-editor-actions">
-      <button class="btn-primary" id="fc-save">Save forecast</button>
+      <button class="btn-primary" id="fc-save">Save</button>
       ${seed && saved != null ? `<button class="btn-ghost" id="fc-reset">Reset to sheet</button>` : ""}
       ${Object.keys(f).length ? `<button class="btn-ghost" id="fc-clear">Remove forecast</button>` : ""}
       <button class="btn-ghost" id="fc-close">Close</button>
@@ -451,26 +495,42 @@ function renderForecastEditor(ym) {
     if (f.totalCustomers != null && v.paidNCs === fcNum(f.paidNCs) && v.organicNCs === fcNum(f.organicNCs) && v.rcs === fcNum(f.rcs)) {
       v.totalCustomers = f.totalCustomers;
     }
-    saveForecast(sel, JSON.stringify(v));
+    const changes = [];
+    if (!sameInputs(v, f)) changes.push([forecastNoteKey(sel), JSON.stringify(v)]);
+    if (canEditActuals) {
+      const a = {};
+      panel.querySelectorAll("input[data-actual]").forEach(inp => {
+        if (inp.value.trim() !== "" && !isNaN(inp.value)) a[inp.dataset.actual] = Number(inp.value);
+      });
+      if (!sameInputs(a, ov)) changes.push([actualNoteKey(sel), JSON.stringify(a)]); // "{}" = live numbers
+    }
+    saveForecastNotes(sel, changes);
   });
-  panel.querySelector("#fc-reset")?.addEventListener("click", () => saveForecast(sel, ""));
+  panel.querySelector("#fc-reset")?.addEventListener("click", () => saveForecastNotes(sel, [[forecastNoteKey(sel), ""]]));
   panel.querySelector("#fc-clear")?.addEventListener("click", () => {
-    if (confirm(`Remove the ${monthLabel(sel)} forecast?`)) saveForecast(sel, "{}");
+    if (confirm(`Remove the ${monthLabel(sel)} forecast?`)) saveForecastNotes(sel, [[forecastNoteKey(sel), "{}"]]);
   });
 }
 
-// "" deletes the saved version (back to the sheet's numbers).
-async function saveForecast(ym, content) {
+function sameInputs(a, b) {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every(k => fcNum(a[k]) === fcNum(b[k]));
+}
+
+// changes: [note_key, content] pairs. "" deletes the saved version (back to the seed).
+async function saveForecastNotes(ym, changes) {
   const status = document.getElementById("fc-status");
   if (status) { status.textContent = "Saving…"; status.className = "fc-editor-status"; }
   try {
-    await clientReportCall({
-      action: "save_note",
-      ...(SHARE_KEY ? { key: SHARE_KEY } : { client: currentClient.key, metaToken: getToken() }),
-      note_key: forecastNoteKey(ym), content
-    });
-    if (content === "") delete _notes[forecastNoteKey(ym)];
-    else _notes[forecastNoteKey(ym)] = content;
+    for (const [note_key, content] of changes) {
+      await clientReportCall({
+        action: "save_note",
+        ...(SHARE_KEY ? { key: SHARE_KEY } : { client: currentClient.key, metaToken: getToken() }),
+        note_key, content
+      });
+      if (content === "") delete _notes[note_key];
+      else _notes[note_key] = content;
+    }
     if (_fc) _fc.months = forecastMonths();
     renderForecast();
     renderForecastEditor(ym);
@@ -521,7 +581,7 @@ function initForecastTab() {
       <div class="fc-notes">
         <p><strong>Actuals</strong> are live. Spend, impressions, clicks (link clicks) and paid new customers (purchases) come from Meta only.
         Customers and revenue come from Shopify, store-wide; revenue is net sales (after discounts and returns, excluding shipping and taxes).
-        New subs are subscriptions started that month by new or existing customers: subscription orders placed at checkout, not renewals.
+        New subs are new customers' subscription orders in Shopify; months marked * were entered by hand from the brand's records.
         Organic new customers are Shopify's new customers minus Meta's purchases.</p>
         <p><strong>Forecasts</strong> come from the Top Level View sheet, which plans spend across Meta and Google, so spend pacing compares Meta against that total.
         Use Edit forecast to add next month's numbers or change a month; anyone with this report's link can do so.</p>
