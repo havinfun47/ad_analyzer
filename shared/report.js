@@ -987,6 +987,7 @@ async function loadReport() {
   showError(null);
   if (SHARE_KEY) applyEditorial();
   loadShopify(); // independent of Meta; renders into its own block when ready
+  if (currentClient.demographics && typeof loadDemographics === "function") loadDemographics(); // likewise
 
   const dates = currentDates;
   const client = currentClient;

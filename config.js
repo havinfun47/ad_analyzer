@@ -27,7 +27,8 @@ const CLIENTS = {
     currency: "USD",
     logo: null,
     shopify: true,  // Shopify KPIs in Performance Overview (store set in supabase/functions/shopify-metrics)
-    forecast: true  // Forecasting tab (shared/forecast.js; the page must load that script)
+    forecast: true, // Forecasting tab (shared/forecast.js; the page must load that script)
+    demographics: true // Purchases & CAC by age and gender (shared/demographics.js; the page must load it)
   }
 };
 
